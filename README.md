@@ -6,8 +6,8 @@ This framework combines other libraries to provide a Model-View-Controller (MVC)
 architecture for code in the browser. The key libraries are:
 
 - Model - Any JavaScript plain object or class instance
-- View - [React](https://reactjs.org/)
-- Controller - [React Easy State](https://github.com/RisingStack/react-easy-state)
+- View - [React 18.3](https://react.dev/)
+- Reactivity - [Vue Reactivity](https://www.npmjs.com/package/@vue/reactivity)
 
 ## Setup
 
@@ -42,6 +42,10 @@ pnpm test
 
 Use `pnpm test --watch` to rerun tests as files change.
 
+## Migrating reactive state
+
+See [MIGRATION.md](MIGRATION.md) for the API map, how to trace shared reactive state, and the SSR and lifecycle changes.
+
 ## Objectives
 
 The framework has these objectives:
@@ -56,7 +60,7 @@ There should be one "right" way code pattern so that developers don't have to th
 
 #### Simple state management that just works
 
-Managing state for frameworks like Redux that require immutability for performance places a lot of burden on the developer. Updating immutable structures is more complex. State management should be simple, and not require any more knowledge or methods than vanilla Javascript. This is provided through the magic of [React Easy State](https://github.com/RisingStack/react-easy-state).
+Managing state for frameworks like Redux that require immutability for performance places a lot of burden on the developer. Updating immutable structures is more complex. State management should be simple, and not require any more knowledge or methods than vanilla Javascript. Vue's reactive proxies track reads and writes to mutable state.
 
 #### Explicit model classes
 
@@ -64,7 +68,7 @@ Using plain old javascript objects to represent state models is error prone, and
 
 #### Optimal React re-rendering without developer overhead
 
-Avoiding re-rendering is critical for good React performance. In most cases the developer should not need to write explicit memoization code, or use immutable state, to get this performance. In fact if the framework handles re-render automatically it is likely to give better performance than alternatives where the developer must do it explicitly. This is also provided automatically by React Easy State.
+Avoiding re-rendering is critical for good React performance. In most cases the developer should not need to write explicit memoization code, or use immutable state, to get this performance. In fact if the framework handles re-render automatically it is likely to give better performance than alternatives where the developer must do it explicitly. `ApplicationView` tracks the reactive state read during render and batches view notifications in a microtask.
 
 #### Proportionality
 
@@ -123,7 +127,13 @@ export default StartControllerScope(
 
 ### Lifecycle & Async
 
-Use `initialize` for setup and `destroy` for cleanup. Both are called automatically when the component mounts and unmounts.
+Use pure `initialState` for values needed in the first render. A scope prepares its parent reference, initial props and state before rendering its children, including on the server. The server and hydration inputs must agree. Keep constructors and `initialState` free of side effects because React can discard a render before committing it.
+
+Use `initialize` for effects and `destroy` for cleanup. Setup runs parent first after React commits the scopes, and `controllerRef` is published after setup starts, without waiting for its promise. A scope that suspends before committing runs no setup. A committed controller stays mounted if a child suspends.
+
+Controller props and `changeProps` are applied after commit, so a render may see previous controller props until the effect runs. When nested scopes receive new props in the same commit, `changeProps` runs child first, following React's effect order. Initial setup still runs parent first.
+
+React StrictMode can run setup, cleanup, then setup again on the same state. The library ignores promise failures from a setup that has already been cleaned up or from a `changeProps` call superseded by a newer commit. It does not cancel user promises or prevent their side effects. Cancel or guard pending work in your own `destroy` method.
 
 ```tsx
 interface TimerState {
@@ -315,7 +325,9 @@ export default StartControllerScope(
 
 ### Observing State Changes
 
-Use `this.observe()` to run side effects whenever observed state changes. Reactions set up this way are automatically cleaned up when the controller is destroyed.
+Use `this.observe()` to run side effects whenever observed state changes. Reactions are automatically cleaned up on destruction. Calling `this.observe()` before a prepared scope mounts or after destruction returns a manual-only runner: it does not call the observer or subscribe. In StrictMode a new setup can already be active when an older async continuation resumes. Capture and check a fresh cancellation signal per setup before registering reactions after `await`.
+
+For state outside a controller, use `observable(value)` and mutate the returned proxy. `raw(value)` returns the underlying value for identity checks or untracked access. Use `observe(fn)` and `unobserve(reaction)` for standalone reactions. Observers run immediately unless `lazy` is set and rerun synchronously by default. A custom `scheduler` can be a callback or an object with `add` and `delete` methods. Callback schedulers own cancellation of any work they queue. The observer `debugger` hook is supported in development builds only.
 
 ```tsx
 interface SearchState {

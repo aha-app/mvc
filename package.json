@@ -24,14 +24,13 @@
   "license": "UNLICENSED",
   "homepage": "https://github.com/aha-app/mvc#readme",
   "dependencies": {
-    "@aha-app/react-easy-state": "^0.0.12-development",
-    "@nx-js/observer-util": "^4.3.0-alpha.2",
+    "@vue/reactivity": "^3.5.46",
     "debug": "^4.1.0",
     "lodash": "^4.17.21 || npm:lodash-es@^4.17.21"
   },
   "peerDependencies": {
-    "react": "^16.8.4",
-    "react-dom": "^16.8.4"
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
   },
   "devDependencies": {
     "@testing-library/dom": "^10.4.2",

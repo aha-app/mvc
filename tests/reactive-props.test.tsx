@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import React, { useState } from 'react';
 import {
   ApplicationController,
+  ApplicationView,
   StartControllerScope,
   useController,
 } from '../src';
@@ -23,12 +24,12 @@ class GreetingController extends ApplicationController<State, Props> {
 
 let renderCountText = 0;
 
-const Text = () => {
+const Text = ApplicationView(() => {
   const controller = useController(GreetingController);
   renderCountText++;
 
   return <p className='text'>{controller.text}</p>;
-};
+});
 
 const Content = StartControllerScope(GreetingController, () => {
   return <Text />;
@@ -56,6 +57,7 @@ const MyComponent = () => {
 describe('controller props', () => {
   it('update reactively without unneeded renders', async () => {
     renderCountText = 0;
+    const user = userEvent.setup();
 
     const { container } = render(<MyComponent />);
 
@@ -68,17 +70,17 @@ describe('controller props', () => {
 
     expect(text).toHaveTextContent('Hello Hello');
 
-    await userEvent.click(greeting);
-    await userEvent.keyboard('!');
+    await user.click(greeting);
+    await user.keyboard('!');
     expect(text).toHaveTextContent('Hello! Hello!');
     expect(renderCountText).toEqual(2);
 
-    userEvent.paste('!!!');
+    await user.paste('!!!');
     expect(text).toHaveTextContent('Hello!!!! Hello!!!!');
     expect(renderCountText).toEqual(3);
 
-    await userEvent.keyboard('{Control>}a{/Control}');
-    await userEvent.paste('Bonjour');
+    await user.keyboard('{Control>}a{/Control}');
+    await user.paste('Bonjour');
     expect(text).toHaveTextContent(/^Bonjour Bonjour$/);
     expect(renderCountText).toEqual(4);
   });
