@@ -3,21 +3,35 @@ import React, {
   Ref,
   useContext,
   useEffect,
+  useMemo,
+  useRef,
   useState,
 } from 'react';
 import type { ComponentType, FC, ReactNode } from 'react';
-// @ts-ignore
-import { store } from '@aha-app/react-easy-state';
 import Debug from 'debug';
 import { randomId } from '../utils/randomId';
 import { cloneDeep } from 'lodash';
-import { observe, unobserve } from '..';
+import { observable, observe, unobserve } from '../reactivity';
 
 const debug = Debug('framework:controller');
 
 class ControllerNoActionError extends Error {}
 
 export type GenericApplicationController = ApplicationController<any, any, any>;
+export type DependencyCallback = () => void | Promise<void>;
+
+function runCleanupCallbacks(callbacks: Iterable<DependencyCallback>): void {
+  let failure: { error: unknown } | undefined;
+  for (const callback of callbacks) {
+    try {
+      callback();
+    } catch (error) {
+      failure ??= { error };
+    }
+  }
+  if (failure) throw failure.error;
+}
+
 interface Constructor<C extends ApplicationController> {
   new (...args: any[]): C;
 }
@@ -111,8 +125,9 @@ class ApplicationController<
   }
 
   /**
-   * Controllers can override this method to initialize at mount with the
-   * original props passed to the controller wrapped component.
+   * Controllers can override this method to initialize on commit with the
+   * original props passed to the controller wrapped component. The first
+   * render uses initialState, before this method runs.
    *
    * @abstract
    */
@@ -125,30 +140,51 @@ class ApplicationController<
    */
   internalInitialize(parentController: Parent, initialArgs: Props) {
     if (!this.initialized) {
-      this.parent = parentController;
-
-      debug(
-        `Initializing ${this.constructor.name}${
-          parentController ? ' > ' + parentController.constructor.name : ''
-        }`
-      );
-
-      // @ts-ignore props are readonly, as we don't want them reassigned, but we need to set them here
-      this.props = store({ ...initialArgs });
-
-      this.state = store(cloneDeep(this.initialState));
-      if (this.initialize) this.initialize(initialArgs);
-      this.initialized = true;
-    } else {
-      const oldProps = { ...this.props };
-      Object.keys(initialArgs).forEach(key => {
-        if (this.props[key] !== initialArgs[key]) {
-          this.props[key] = initialArgs[key];
-        }
-      });
-
-      this.changeProps(initialArgs, oldProps);
+      this.prepareInitialState(parentController, initialArgs);
+      return this.initializePreparedState(initialArgs);
     }
+    return this.updateProps(initialArgs);
+  }
+
+  private prepared = false;
+  private dependencyLifecycle: symbol | null = Symbol();
+  private destroying = false;
+  private dependencyNames = new WeakMap<DependencyCallback, string>();
+
+  /** @internal */
+  prepareForRender(parentController: Parent, initialArgs: Props) {
+    if (this.prepared) return;
+    this.dependencyLifecycle = null;
+    this.prepareInitialState(parentController, initialArgs);
+  }
+
+  private prepareInitialState(parentController: Parent, initialArgs: Props) {
+    this.parent = parentController;
+    // @ts-ignore The controller owns the readonly props object.
+    this.props = observable({ ...initialArgs });
+    this.state = observable(cloneDeep(this.initialState));
+    this.prepared = true;
+  }
+
+  /** @internal */
+  initializePreparedState(initialArgs: Props) {
+    debug(
+      `Initializing ${this.constructor.name}${
+        this.parent ? ' > ' + this.parent.constructor.name : ''
+      }`
+    );
+    const lifecycle = (this.dependencyLifecycle = Symbol());
+    const result = this.initialize?.(initialArgs);
+    if (this.dependencyLifecycle === lifecycle) this.initialized = true;
+    return result;
+  }
+
+  private updateProps(newProps: Props) {
+    const oldProps = { ...this.props };
+    Object.keys(newProps).forEach(key => {
+      if (this.props[key] !== newProps[key]) this.props[key] = newProps[key];
+    });
+    return this.changeProps(newProps, oldProps);
   }
 
   /**
@@ -157,7 +193,8 @@ class ApplicationController<
   destroy() {}
 
   /**
-   * Creates the initial state of the controller.
+   * Creates the initial state of the controller. Keep this pure so it can run
+   * during server rendering or a client render that never commits.
    */
   get initialState(): State {
     if ('initialState' in this.constructor) {
@@ -172,8 +209,99 @@ class ApplicationController<
    * @private
    */
   internalDestroy() {
-    this.destroy();
-    this.runOnDestroy.forEach(fn => fn());
+    if (this.destroying) return;
+    this.destroying = true;
+    this.dependencyLifecycle = null;
+    try {
+      runCleanupCallbacks(this.takeDestroyCallbacks());
+    } finally {
+      this.destroying = false;
+    }
+  }
+
+  private *takeDestroyCallbacks(): Iterable<DependencyCallback> {
+    yield () => {
+      try {
+        this.destroy();
+      } finally {
+        this.initialized = false;
+      }
+    };
+    // Legacy callers can still push directly into the array during cleanup.
+    while (this.runOnDestroy.length) yield* this.runOnDestroy.splice(0);
+  }
+
+  private dependencyIndex(name: string): number {
+    return this.runOnDestroy.findIndex(
+      callback => this.dependencyNames.get(callback) === name
+    );
+  }
+
+  private queueDependency(
+    name: string | undefined,
+    callback: DependencyCallback
+  ): DependencyCallback {
+    if (name === undefined) {
+      this.runOnDestroy.push(callback);
+      return callback;
+    }
+    const namedCallback = () => callback();
+    this.dependencyNames.set(namedCallback, name);
+    this.runOnDestroy.push(namedCallback);
+    return namedCallback;
+  }
+
+  private canQueueDependency(
+    lifecycle: symbol | null,
+    name: string | undefined
+  ): boolean {
+    // Cleanup can destroy the controller or register a newer dependency under the same name.
+    return (
+      !!lifecycle &&
+      this.dependencyLifecycle === lifecycle &&
+      (name === undefined || this.dependencyIndex(name) === -1)
+    );
+  }
+
+  /** Register cleanup, optionally replacing a named dependency. Inactive scopes clean up immediately. */
+  addDependency(callback: DependencyCallback): void;
+  addDependency(name: string, callback: DependencyCallback): void;
+  addDependency(
+    nameOrCallback: string | DependencyCallback,
+    callback?: DependencyCallback
+  ): void {
+    const name =
+      typeof nameOrCallback === 'string' ? nameOrCallback : undefined;
+    const cleanup =
+      typeof nameOrCallback === 'function' ? nameOrCallback : callback;
+    if (typeof cleanup !== 'function')
+      throw new TypeError('Invalid dependency callback');
+
+    const lifecycle = this.dependencyLifecycle;
+    runCleanupCallbacks([
+      () => {
+        if (lifecycle && name !== undefined) this.resolveDependency(name);
+      },
+      () => {
+        if (this.canQueueDependency(lifecycle, name))
+          this.queueDependency(name, cleanup);
+        else cleanup();
+      },
+    ]);
+  }
+
+  /** Remove a named dependency before invoking its cleanup. */
+  resolveDependency(name: string): void {
+    const index = this.dependencyIndex(name);
+    if (index !== -1) {
+      const [callback] = this.runOnDestroy.splice(index, 1);
+      callback();
+    }
+  }
+
+  /** Clean up callbacks registered at the start of this call, without awaiting promises. */
+  resolveDependencies(): void {
+    runCleanupCallbacks(this.runOnDestroy.splice(0));
   }
 
   /**
@@ -223,14 +351,58 @@ class ApplicationController<
    * change.
    *
    * This is a wrapper around observe that automatically cleans up when the
-   * controller is destroyed.
+   * controller is destroyed. A name replaces any dependency with that name.
+   * While a scope is only prepared, or after destruction, this returns a
+   * manual-only runner without calling the function.
    */
-  observe(
-    func: Parameters<typeof observe>[0],
+  observe<Reaction extends Function>(
+    name: string,
+    func: Reaction,
     options?: Parameters<typeof observe>[1]
-  ): ReturnType<typeof observe> {
-    const reaction = observe(func, options);
-    this.runOnDestroy.push(() => unobserve(reaction));
+  ): Reaction;
+  observe<Reaction extends Function>(
+    func: Reaction,
+    options?: Parameters<typeof observe>[1]
+  ): Reaction;
+  observe<Reaction extends Function>(
+    nameOrFunc: string | Reaction,
+    funcOrOptions?: Reaction | Parameters<typeof observe>[1],
+    namedOptions?: Parameters<typeof observe>[1]
+  ): Reaction {
+    const name = typeof nameOrFunc === 'string' ? nameOrFunc : undefined;
+    const func = (
+      typeof nameOrFunc === 'string' ? funcOrOptions : nameOrFunc
+    ) as Reaction;
+    const options =
+      typeof nameOrFunc === 'string'
+        ? namedOptions
+        : (funcOrOptions as Parameters<typeof observe>[1]);
+    if (typeof func !== 'function')
+      throw new TypeError('Invalid observer callback');
+
+    const lifecycle = this.dependencyLifecycle;
+    if (lifecycle && name !== undefined) this.resolveDependency(name);
+    if (!this.canQueueDependency(lifecycle, name)) {
+      return function (this: unknown, ...args: unknown[]) {
+        return func.apply(this, args);
+      } as unknown as Reaction;
+    }
+
+    let reaction: Reaction;
+    let disposed = false;
+    const cleanup = this.queueDependency(name, () => {
+      disposed = true;
+      if (reaction) unobserve(reaction);
+    });
+    try {
+      reaction = observe(func, options);
+    } catch (error) {
+      const index = this.runOnDestroy.indexOf(cleanup);
+      if (index !== -1) this.runOnDestroy.splice(index, 1);
+      throw error;
+    }
+    // An eager callback can resolve or replace its own dependency before observe returns.
+    if (disposed) unobserve(reaction);
     return reaction;
   }
 
@@ -311,27 +483,13 @@ function StartControllerScope<
   // Use React.memo here so if props don't change then we don't re-render and
   // allocate a new controller instance.
   return React.memo((controllerInitialArgs: any) => {
-    // eslint-disable-next-line react-hooks/rules-of-hooks
-    const [controller] = useState(new ControllerClass());
-
-    if (controllerInitialArgs?.controllerRef) {
-      if (typeof controllerInitialArgs.controllerRef === 'function') {
-        controllerInitialArgs.controllerRef(controller);
-      } else if (
-        controllerInitialArgs.controllerRef.hasOwnProperty('current')
-      ) {
-        controllerInitialArgs.controllerRef.current = controller;
-      } else {
-        throw new Error(
-          'The controllerRef prop must be passed the value provided by useRef() or useCallback().'
-        );
-      }
-    }
+    const [controller] = useState(() => new ControllerClass());
 
     return (
       <Controller
         controller={controller as any}
         controllerInitialArgs={controllerInitialArgs}
+        controllerRef={controllerInitialArgs.controllerRef}
         key={(controller as any).id}
       >
         <ControlledComponent {...controllerInitialArgs} />
@@ -342,6 +500,11 @@ function StartControllerScope<
 
 export const ControllerContext = React.createContext(null);
 
+const ControllerSetupContext = React.createContext<{
+  controller: ApplicationController<any, any, any>;
+  setup(): boolean;
+} | null>(null);
+
 /**
  * A component that initializes a controller instance and wraps its
  * child with a context containing that instance.
@@ -350,26 +513,112 @@ function Controller<Props = {}>({
   children,
   controller,
   controllerInitialArgs,
+  controllerRef,
 }: {
   children: ReactNode;
   controller: ApplicationController<any, Props, any>;
   controllerInitialArgs: Props;
+  controllerRef?: Ref<ApplicationController<any, Props, any>>;
 }) {
   const parentController = useContext(ControllerContext);
+  const parentSetup = useContext(ControllerSetupContext);
+  const committedArgs = useRef<Props>();
+  const [failure, setFailure] = useState<{ error: unknown }>();
 
-  controller.internalInitialize(parentController, controllerInitialArgs);
+  controller.prepareForRender(parentController, controllerInitialArgs);
 
-  // Give controller a chance to deregister when it is removed.
-  useEffect(() => {
+  function reportFailure(result: Promise<void> | void) {
+    let current = true;
+    if (result) {
+      Promise.resolve(result).catch(error => {
+        if (current) setFailure({ error });
+      });
+    }
     return () => {
-      debug('Destroying controller');
-      controller.internalDestroy();
+      current = false;
+    };
+  }
+
+  const lifecycle = useMemo(() => {
+    let ignoreFailure: (() => void) | undefined;
+    let setupFailed = false;
+    return {
+      controller,
+      setup() {
+        if (ignoreFailure) return true;
+        if (setupFailed) return false;
+        // Passive effects run child first, but controller setup runs parent first.
+        if (
+          parentSetup &&
+          parentSetup.controller === parentController &&
+          !parentSetup.setup()
+        ) {
+          return false;
+        }
+        try {
+          const result = controller.initialized
+            ? controller.internalInitialize(
+                parentController,
+                controllerInitialArgs
+              )
+            : controller.initializePreparedState(controllerInitialArgs);
+          ignoreFailure = reportFailure(result);
+          committedArgs.current = controllerInitialArgs;
+          return true;
+        } catch (error) {
+          setupFailed = true;
+          controller.internalDestroy();
+          throw error;
+        }
+      },
+      cleanup() {
+        if (!ignoreFailure) return;
+        ignoreFailure();
+        ignoreFailure = undefined;
+        debug('Destroying controller');
+        controller.internalDestroy();
+      },
     };
   }, [controller]);
 
+  useEffect(() => {
+    lifecycle.setup();
+    return lifecycle.cleanup;
+  }, [lifecycle]);
+
+  useEffect(() => {
+    if (
+      !controller.initialized ||
+      committedArgs.current === controllerInitialArgs
+    )
+      return;
+    committedArgs.current = controllerInitialArgs;
+    return reportFailure(
+      controller.internalInitialize(parentController, controllerInitialArgs)
+    );
+  }, [controller, controllerInitialArgs]);
+
+  useEffect(() => {
+    if (!controller.initialized) return;
+    if (typeof controllerRef === 'function') {
+      controllerRef(controller);
+    } else if (controllerRef && 'current' in controllerRef) {
+      (controllerRef as React.MutableRefObject<typeof controller>).current =
+        controller;
+    } else if (controllerRef) {
+      throw new Error(
+        'The controllerRef prop must be passed the value provided by useRef() or useCallback().'
+      );
+    }
+  }, [controller, controllerRef]);
+
+  if (failure) throw failure.error;
+
   return (
     <ControllerContext.Provider value={controller}>
-      {children}
+      <ControllerSetupContext.Provider value={lifecycle}>
+        {children}
+      </ControllerSetupContext.Provider>
     </ControllerContext.Provider>
   );
 }

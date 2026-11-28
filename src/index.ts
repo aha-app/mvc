@@ -4,22 +4,12 @@ import {
   ControlledComponent,
   useController,
 } from './controller/ApplicationController';
-// @ts-ignore
-import { view } from '@aha-app/react-easy-state';
-import { raw, observable, observe, unobserve } from '@nx-js/observer-util';
+import { ApplicationView } from './ApplicationView';
+import { raw, observable, observe, unobserve } from './reactivity';
 import { randomId } from './utils/randomId';
-import type { ComponentType } from 'react';
-
-function ApplicationView<C extends ComponentType>(component: C): C;
-function ApplicationView<T extends {}>(
-  component: ComponentType<T>
-): ComponentType<T>;
-
-function ApplicationView<T extends ComponentType>(component: T): T {
-  return view(component);
-}
 
 // Export our public API.
+export type { DependencyCallback } from './controller/ApplicationController';
 export default ApplicationController;
 export {
   // Controller
