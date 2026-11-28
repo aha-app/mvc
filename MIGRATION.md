@@ -59,6 +59,16 @@ destroy() {
 
 Do not read browser state, time, generated controller IDs or randomness for first-render markup unless the same value is provided to both environments. Use `this.observe` in `initialize` for controller-owned reactions. For timers, subscriptions, fetches and external effects, add matching cleanup; abort or guard async work before it writes after teardown. StrictMode may run setup, cleanup and setup on the same prepared state. The library does not cancel user promises. An inactive controller's `this.observe` returns a manual-only runner without subscribing or calling the callback. This does not distinguish a stale continuation from the active setup once StrictMode restarts the same controller. Capture a fresh `AbortController` per setup, abort it in `destroy`, and check that setup's signal after `await` before writing state or registering observers. Ref callbacks are published after setup starts, not during render. `changeProps` sees committed updates and runs after render (child first for simultaneous nested updates); props read by a render may still be the previous committed ones. Standalone `internalInitialize` remains synchronous up to the callback's first `await`.
 
+For controller-owned resources, migrate `this.runOnDestroy.push(unsubscribe)` to `this.addDependency(unsubscribe)`. Existing `runOnDestroy` callbacks still work. For a reaction recreated on prop changes, use one name so the old reaction stops before the new one starts:
+
+```ts
+changeProps({ roomId }: { roomId: string }) {
+  this.observe('room', () => this.syncRoom(roomId, this.state.settings));
+}
+```
+
+Use `this.resolveDependency('room')` to stop it early, or `this.resolveDependencies()` to release all current dependencies. Cleanup promises are not awaited; handle their rejections and guard stale setup work yourself.
+
 ## 4. Roll out and verify
 
 1. Before upgrading a connected group, inventory its writers, views, observers and extensions. Convert them together; leave only disconnected legacy islands or explicit plain-data boundaries.

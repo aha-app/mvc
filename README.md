@@ -323,9 +323,32 @@ export default StartControllerScope(
 );
 ```
 
+### Cleaning Up Controller Dependencies
+
+Register cleanup for timers, subscriptions and other controller-owned resources in `initialize` or `changeProps`. `addDependency(cleanup)` registers anonymous cleanup; `addDependency(name, cleanup)` invokes the previous cleanup with that name before registering its replacement. Capture the specific resource in each callback. If the old resource must be released before creating the new one, call `resolveDependency(name)` first.
+
+```ts
+async initialize() {
+  const timer = setInterval(() => this.actionRefresh(), 30_000);
+  this.addDependency(() => clearInterval(timer));
+}
+
+changeProps({ roomId }: { roomId: string }) {
+  this.resolveDependency('room');
+  const unsubscribe = subscribeToRoom(roomId);
+  this.addDependency('room', unsubscribe);
+}
+```
+
+`resolveDependencies()` cleans up all callbacks registered at the start of the call. Unmount runs `destroy()` and releases the remaining dependencies, including legacy `runOnDestroy` entries. Bulk cleanup continues after synchronous errors and rethrows the first one. `DependencyCallback` is exported from `@aha-app/mvc` and can return `void` or `Promise<void>`. Cleanup is invoked synchronously; promises are not awaited or handled. Handle asynchronous failures in the callback and coordinate explicitly if replacement must wait for asynchronous cleanup to finish.
+
+`addDependency` calls cleanup immediately during teardown, after teardown, or on a prepared scope that has not mounted yet. Start resources only after commit. If StrictMode has already restarted the controller, a stale async continuation can register on the new setup; use a per-setup cancellation guard after `await`.
+
 ### Observing State Changes
 
 Use `this.observe()` to run side effects whenever observed state changes. Reactions are automatically cleaned up on destruction. Calling `this.observe()` before a prepared scope mounts or after destruction returns a manual-only runner: it does not call the observer or subscribe. In StrictMode a new setup can already be active when an older async continuation resumes. Capture and check a fresh cancellation signal per setup before registering reactions after `await`.
+
+Use `this.observe('query', callback, options)` to stop the previous dependency named `'query'` before creating the reaction. Names are shared with `addDependency`, so `this.resolveDependency('query')` also stops it. The options and returned runner work the same way with or without a name.
 
 For state outside a controller, use `observable(value)` and mutate the returned proxy. `raw(value)` returns the underlying value for identity checks or untracked access. Use `observe(fn)` and `unobserve(reaction)` for standalone reactions. Observers run immediately unless `lazy` is set and rerun synchronously by default. A custom `scheduler` can be a callback or an object with `add` and `delete` methods. Callback schedulers own cancellation of any work they queue. The observer `debugger` hook is supported in development builds only.
 

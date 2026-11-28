@@ -130,6 +130,71 @@ describe('observe', () => {
     expect(reaction()).toBe(1);
   });
 
+  it('stops a named reaction and removes its queued job before running its replacement', () => {
+    const controller = new ApplicationController();
+    const state = observable({ count: 0 });
+    const pending = new Set<() => void>();
+    const previous = jest.fn(() => state.count);
+    const oldRunner = controller.observe('', previous, { scheduler: pending });
+    state.count++;
+    expect(pending.has(oldRunner)).toBe(true);
+
+    const current = jest.fn(() => {
+      expect(pending.has(oldRunner)).toBe(false);
+      return state.count;
+    });
+    const newRunner = controller.observe('', current);
+    expect(current).toHaveBeenCalledTimes(1);
+    state.count++;
+    expect(current).toHaveBeenCalledTimes(2);
+    expect(previous).toHaveBeenCalledTimes(1);
+    expect(oldRunner()).toBe(2);
+    expect(pending.size).toBe(0);
+
+    controller.addDependency('', () => {});
+    state.count++;
+    expect(current).toHaveBeenCalledTimes(2);
+    expect(newRunner()).toBe(3);
+    controller.internalDestroy();
+  });
+
+  it('passes named lazy options through and preserves the runner signature after resolution', () => {
+    const controller = new ApplicationController();
+    const state = observable({ count: 1 });
+    const callback = jest.fn(function (increment = 0) {
+      return state.count + this.offset + increment;
+    });
+    const scheduler = new Set<() => void>();
+    const reaction = controller.observe('read', callback, {
+      lazy: true,
+      scheduler,
+    });
+    const context = { offset: 2, reaction };
+    expect(callback).not.toHaveBeenCalled();
+    expect(context.reaction(3)).toBe(6);
+    state.count++;
+    expect(scheduler.has(reaction)).toBe(true);
+    controller.resolveDependency('read');
+    expect(scheduler.size).toBe(0);
+    expect(context.reaction(4)).toBe(8);
+    state.count++;
+    expect(scheduler.size).toBe(0);
+  });
+
+  it('stops a named reaction resolved from its own eager callback', () => {
+    const controller = new ApplicationController();
+    const state = observable({ count: 0 });
+    const callback = jest.fn(() => {
+      controller.resolveDependency('read');
+      return state.count;
+    });
+    const reaction = controller.observe('read', callback);
+    state.count++;
+    expect(callback).toHaveBeenCalledTimes(1);
+    expect(controller.runOnDestroy).toHaveLength(0);
+    expect(reaction()).toBe(1);
+  });
+
   it('supports lazy reactions, manual calls, and scheduler callbacks', () => {
     const state = observable({ count: 1 });
     const scheduler = jest.fn();

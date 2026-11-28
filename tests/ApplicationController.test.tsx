@@ -9,6 +9,7 @@ import DefaultController, {
   raw,
   useController,
 } from '../src';
+import type { DependencyCallback } from '../src';
 
 it('keeps scoped controller lookup, action delegation and portals compatible', async () => {
   const initialState = { nested: { count: 0 } };
@@ -234,4 +235,157 @@ it('ignores a rejected changeProps promise after a newer props commit', async ()
   rerender(<Scope value={2} />);
   await act(async () => rejectOldUpdate(new Error('superseded props')));
   expect(screen.getByRole('status')).toHaveTextContent('2');
+});
+
+describe('controller dependencies', () => {
+  it('replaces named cleanup without resolving anonymous or legacy entries', () => {
+    const controller = new ApplicationController();
+    const anonymous = jest.fn();
+    const legacy = jest.fn();
+    const previous = jest.fn(() => controller.resolveDependency('unknown'));
+    const next = jest.fn();
+    controller.addDependency(anonymous);
+    controller.runOnDestroy.push(legacy);
+    controller.addDependency('unknown', previous);
+    controller.addDependency('unknown', next);
+
+    expect(previous).toHaveBeenCalledTimes(1);
+    expect(next).not.toHaveBeenCalled();
+    controller.resolveDependency('unknown');
+    controller.resolveDependency('unknown');
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(anonymous).not.toHaveBeenCalled();
+    expect(legacy).not.toHaveBeenCalled();
+    controller.internalDestroy();
+    expect(anonymous).toHaveBeenCalledTimes(1);
+    expect(legacy).toHaveBeenCalledTimes(1);
+    expect(previous).toHaveBeenCalledTimes(1);
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the new cleanup when a replaced dependency throws', () => {
+    const controller = new ApplicationController();
+    const error = new Error('previous cleanup');
+    const next = jest.fn();
+    controller.addDependency('resource', () => {
+      throw error;
+    });
+    expect(() => controller.addDependency('resource', next)).toThrow(error);
+    expect(next).not.toHaveBeenCalled();
+    controller.resolveDependency('resource');
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a reentrant replacement and disposes the superseded registration', () => {
+    const controller = new ApplicationController();
+    const newest = jest.fn();
+    const superseded = jest.fn();
+    controller.addDependency('resource', () =>
+      controller.addDependency('resource', newest)
+    );
+    controller.addDependency('resource', superseded);
+    expect(superseded).toHaveBeenCalledTimes(1);
+    expect(newest).not.toHaveBeenCalled();
+    controller.resolveDependency('resource');
+    expect(newest).toHaveBeenCalledTimes(1);
+  });
+
+  it('resolves the whole snapshot once, even with reentrant resolution and a synchronous error', () => {
+    const controller = new ApplicationController();
+    const error = new Error('first cleanup');
+    const next = jest.fn();
+    const pending = jest.fn(() => new Promise<void>(() => {}));
+    const asyncCleanup: DependencyCallback = pending;
+    const first = jest.fn(() => {
+      controller.resolveDependency('second');
+      controller.resolveDependencies();
+      controller.addDependency(next);
+      throw error;
+    });
+    controller.addDependency(first);
+    controller.addDependency('second', asyncCleanup);
+
+    expect(() => controller.resolveDependencies()).toThrow(error);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(pending).toHaveBeenCalledTimes(1);
+    expect(next).not.toHaveBeenCalled();
+    expect(controller.resolveDependencies()).toBeUndefined();
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('drains cleanup after destroy throws and disposes late registrations', () => {
+    const error = new Error('destroy');
+    const duringDestroy = jest.fn();
+    const legacy = jest.fn();
+    const afterDestroy = jest.fn();
+    class ResourceController extends ApplicationController {
+      destroy = jest.fn(() => {
+        this.addDependency(duringDestroy);
+        expect(duringDestroy).toHaveBeenCalledTimes(1);
+        throw error;
+      });
+    }
+    const controller = new ResourceController();
+    controller.internalInitialize(null, {});
+    const first = jest.fn(() => {
+      controller.internalDestroy();
+      controller.runOnDestroy.push(legacy);
+      throw new Error('dependency');
+    });
+    const last = jest.fn();
+    controller.addDependency(first);
+    controller.addDependency('last', last);
+
+    expect(() => controller.internalDestroy()).toThrow(error);
+    expect(controller.destroy).toHaveBeenCalledTimes(1);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(last).toHaveBeenCalledTimes(1);
+    expect(legacy).toHaveBeenCalledTimes(1);
+    expect(controller.initialized).toBe(false);
+    controller.addDependency('late', afterDestroy);
+    expect(afterDestroy).toHaveBeenCalledTimes(1);
+    expect(controller.runOnDestroy).toHaveLength(0);
+  });
+
+  it('does not retain cleanup or run named observers on a prepared scope', () => {
+    const controller = new ApplicationController();
+    const cleanup = jest.fn();
+    const callback = jest.fn(() => 'manual');
+    controller.prepareForRender(null, {});
+    controller.addDependency(cleanup);
+    const runner = controller.observe('resource', callback);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(callback).not.toHaveBeenCalled();
+    expect(controller.runOnDestroy).toHaveLength(0);
+    expect(runner()).toBe('manual');
+  });
+
+  it('cleans each StrictMode setup and immediately disposes registrations resumed after unmount', async () => {
+    const cleanups: jest.Mock[] = [];
+    const late = jest.fn();
+    let resume: () => void;
+    const pending = new Promise<void>(resolve => {
+      resume = resolve;
+    });
+    class ResourceController extends ApplicationController {
+      async initialize() {
+        const cleanup = jest.fn();
+        cleanups.push(cleanup);
+        this.addDependency('resource', cleanup);
+        await pending;
+        this.addDependency('resource', late);
+      }
+    }
+    const Scope = StartControllerScope(ResourceController, () => null);
+    const { unmount } = render(
+      <StrictMode>
+        <Scope />
+      </StrictMode>
+    );
+    expect(cleanups.map(cleanup => cleanup.mock.calls.length)).toEqual([1, 0]);
+    unmount();
+    expect(cleanups.map(cleanup => cleanup.mock.calls.length)).toEqual([1, 1]);
+    await act(async () => resume());
+    expect(late).toHaveBeenCalledTimes(2);
+  });
 });
