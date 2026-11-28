@@ -2,12 +2,14 @@
   "compilerOptions": {
     "esModuleInterop": true,
     "jsx": "preserve",
+    "strict": false,
     "declaration": true,
     "emitDeclarationOnly": true,
+    "rootDir": "src",
     "declarationDir": "dist",
     "skipLibCheck": true,
-    "module": "AMD",
-    "moduleResolution": "node",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
     "target": "ES2018",
     "sourceMap": true
   },

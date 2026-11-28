@@ -9,26 +9,38 @@ architecture for code in the browser. The key libraries are:
 - View - [React](https://reactjs.org/)
 - Controller - [React Easy State](https://github.com/RisingStack/react-easy-state)
 
+## Setup
+
+Install the pinned Node.js and pnpm versions with mise, then install dependencies:
+
+```sh
+mise install
+pnpm install --frozen-lockfile
+```
+
+Run `pnpm build` to rebuild the library.
+
 ## Running the demo
 
-```
-yarn
-yarn demo
+```sh
+pnpm demo
 ```
 
 To run with React in production mode:
 
-```
-yarn demo:production
+```sh
+pnpm demo:production
 ```
 
 ## Running the tests
 
 Tests use [jest](https://jestjs.io/) and [testing-library](https://testing-library.com/docs/react-testing-library/intro). To run them:
 
+```sh
+pnpm test
 ```
-yarn test [--watch]
-```
+
+Use `pnpm test --watch` to rerun tests as files change.
 
 ## Objectives
 
