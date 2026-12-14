@@ -11,11 +11,12 @@ import { store, view as easyStateView } from '@aha-app/react-easy-state';
  *
  * Each view owns one observer-util reaction, and its render runs inside that
  * reaction, so every store property it reads is recorded. When one of those
- * properties is written, the reaction bumps a version number and the view is
- * queued. The queue is flushed the same way react-easy-state batches its own
- * views: at the end of the current event listener, or in a microtask outside
- * of one, notifying each view at most once. React reads the version as the
- * store snapshot, so it can also catch writes that land mid-render.
+ * properties is written, the reaction bumps a version number and React is
+ * told. Inside an event listener React is told immediately and batches the
+ * re-renders itself. Outside of one the view is queued and the queue is
+ * flushed in a microtask, notifying each view at most once. React reads the
+ * version as the store snapshot, so it can also catch writes that land
+ * mid-render.
  */
 
 // This module and react-easy-state must share one copy of observer-util. With
@@ -39,11 +40,11 @@ interface ViewState {
 }
 
 // ---------------------------------------------------------------------------
-// Batching, matching react-easy-state's batchSetState for its own views.
+// Notifying React of store writes.
 
 let pendingViews = new Set<ViewState>();
 let batchPending = false;
-let inEventListener = false;
+let listenerDepth = 0;
 
 function flushPendingViews() {
   const views = pendingViews;
@@ -64,16 +65,24 @@ function notifyView(state: ViewState) {
 }
 
 function queueView(state: ViewState) {
+  if (listenerDepth > 0) {
+    // Notify React before the listener returns. Once its handlers have run,
+    // React's root listener restores every controlled input to its current
+    // prop unless an update is already pending. A notification that waits
+    // for the end of the listener arrives after that restore, so the input
+    // is rewritten twice and its cursor jumps to the end.
+    notifyView(state);
+    return;
+  }
   pendingViews.add(state);
   if (!batchPending) {
     batchPending = true;
-    // Inside an event listener the batch is flushed when the listener ends.
-    if (!inEventListener) queueMicrotask(flushPendingViews);
+    queueMicrotask(flushPendingViews);
   }
 }
 
-// Wrap every event listener so the batch is flushed at its end, as
-// react-easy-state does for its own views.
+// Wrap every event listener so writes made while one runs are known to be
+// inside it. Listeners nest when one dispatches another event, so count them.
 const wrappedListeners = new WeakMap<Function, Function>();
 
 function wrapListener(listener: unknown) {
@@ -81,16 +90,13 @@ function wrapListener(listener: unknown) {
   let wrapped = wrappedListeners.get(listener);
   if (!wrapped) {
     wrapped = function (this: unknown, ...args: unknown[]) {
-      inEventListener = true;
-      let threw = true;
+      listenerDepth++;
       try {
-        listener.apply(this, args);
-        threw = false;
-        if (batchPending) flushPendingViews();
+        // Batch the notifications for roots where React does not batch
+        // outside its own handlers.
+        unstable_batchedUpdates(() => listener.apply(this, args));
       } finally {
-        inEventListener = false;
-        // Don't leave writes from a throwing listener stuck in the queue.
-        if (threw && batchPending) queueMicrotask(flushPendingViews);
+        listenerDepth--;
       }
     };
     wrappedListeners.set(listener, wrapped);
