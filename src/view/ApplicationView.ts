@@ -1,6 +1,5 @@
 import { useRef, useSyncExternalStore } from 'react';
 import type { ComponentType } from 'react';
-import { unstable_batchedUpdates } from 'react-dom';
 import { isObservable, observe, unobserve } from '@nx-js/observer-util';
 // @ts-ignore The fork ships its types under @risingstack/react-easy-state.
 import { store, view as easyStateView } from '@aha-app/react-easy-state';
@@ -50,7 +49,7 @@ function flushPendingViews() {
   const views = pendingViews;
   pendingViews = new Set();
   batchPending = false;
-  unstable_batchedUpdates(() => views.forEach(notifyView));
+  views.forEach(notifyView);
 }
 
 function notifyView(state: ViewState) {
