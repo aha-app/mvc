@@ -12,11 +12,11 @@ import { store, view as easyStateView } from '@aha-app/react-easy-state';
  * Each view owns one observer-util reaction, and its render runs inside that
  * reaction, so every store property it reads is recorded. When one of those
  * properties is written, the reaction bumps a version number and React is
- * told. Inside an event listener React is told immediately and batches the
- * re-renders itself. Outside of one the view is queued and the queue is
- * flushed in a microtask, notifying each view at most once. React reads the
- * version as the store snapshot, so it can also catch writes that land
- * mid-render.
+ * told. Inside an event listener React is told immediately, and createRoot
+ * batches the re-renders itself. Outside of one the view is queued and the
+ * queue is flushed in a microtask, notifying each view at most once. React
+ * reads the version as the store snapshot, so it can also catch writes that
+ * land mid-render.
  */
 
 // This module and react-easy-state must share one copy of observer-util. With
@@ -92,9 +92,7 @@ function wrapListener(listener: unknown) {
     wrapped = function (this: unknown, ...args: unknown[]) {
       listenerDepth++;
       try {
-        // Batch the notifications for roots where React does not batch
-        // outside its own handlers.
-        unstable_batchedUpdates(() => listener.apply(this, args));
+        listener.apply(this, args);
       } finally {
         listenerDepth--;
       }

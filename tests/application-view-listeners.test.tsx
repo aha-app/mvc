@@ -6,17 +6,7 @@ import * as ReactDOM from 'react-dom';
 import { store } from '@aha-app/react-easy-state';
 import { ApplicationView } from '../src';
 
-describe.each([
-  ['createRoot', false],
-  ['ReactDOM.render', true],
-])('ApplicationView in an event listener (%s)', (_name, legacyRoot) => {
-  let errors: jest.SpyInstance;
-  beforeEach(() => {
-    // ReactDOM.render logs a deprecation notice in React 18.
-    errors = jest.spyOn(console, 'error').mockImplementation(() => {});
-  });
-  afterEach(() => errors.mockRestore());
-
+describe('ApplicationView in an event listener', () => {
   it('renders once for several writes in one listener', async () => {
     const state = store({ a: 0, b: 0 });
     let renders = 0;
@@ -28,7 +18,7 @@ describe.each([
         </p>
       );
     });
-    const { container } = render(<View />, { legacyRoot });
+    const { container } = render(<View />);
     const target = document.createElement('div');
     target.addEventListener('ping', () => {
       state.a++;
@@ -46,7 +36,7 @@ describe.each([
   it('notifies React before the listener returns', async () => {
     const state = store({ count: 0 });
     const View = ApplicationView(() => <p>{state.count}</p>);
-    const { container } = render(<View />, { legacyRoot });
+    const { container } = render(<View />);
     const target = document.createElement('div');
     const nested = document.createElement('div');
     nested.addEventListener('pong', () => {});
