@@ -86,9 +86,13 @@ describe('ApplicationView', () => {
     errors.mockRestore();
   });
 
-  it("keeps react-easy-state's store() component-local inside a view", async () => {
+  it('keeps a store() created inside a view across re-renders', async () => {
     let created = 0;
+    let renders = 0;
     const View = ApplicationView(() => {
+      renders++;
+      // Inside a view, react-easy-state's store() acts as a hook (useMemo),
+      // so its initializer runs once per component instance, not per render.
       const local = store(() => {
         created++;
         return { clicks: 0 };
@@ -101,6 +105,7 @@ describe('ApplicationView', () => {
     fireEvent.click(button);
     fireEvent.click(button);
     expect(container).toHaveTextContent('2');
+    expect(renders).toBe(3);
     expect(created).toBe(1);
   });
 
