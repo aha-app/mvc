@@ -16,7 +16,7 @@ build({
     'debug',
     'lodash',
   ],
-  target: 'es2018', // TODO: remove this when aha-app supports esnext.
+  target: 'es2020',
   platform: 'browser',
   plugins: [dtsPlugin()],
 });

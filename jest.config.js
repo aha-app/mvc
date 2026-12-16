@@ -9,6 +9,8 @@ export default {
       {
         tsconfig: {
           jsx: 'react',
+          rootDir: '.',
+          types: ['jest'],
         },
       },
     ],
